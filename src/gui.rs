@@ -71,10 +71,18 @@ pub fn run_gui(config_path: PathBuf, start_hidden: bool) -> Result<(), String> {
         let cfg_path = config_path.clone();
         let initial_cfg = config.clone();
 
-        let _ = cx.open_window(options, move |window, cx| {
+        let open_task = cx.open_window(options, move |window, cx| {
             let view = cx.new(|cx| UrlRouterView::new(cfg_path, initial_cfg, window, cx));
             cx.new(|cx| Root::new(view, window, cx))
         });
+
+        cx.spawn(async move |cx| {
+            if let Err(err) = open_task.await {
+                eprintln!("Не удалось открыть окно URL Router: {:?}", err);
+                let _ = cx.update(|cx| cx.quit());
+            }
+        })
+        .detach();
 
         if !start_hidden {
             cx.activate(true);
