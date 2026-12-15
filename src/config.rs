@@ -38,28 +38,39 @@ pub struct AppConfig {
 impl Default for AppConfig {
     fn default() -> Self {
         let mut browsers = BTreeMap::new();
-        let candidates = [
+        let mut candidates: Vec<(&str, String)> = vec![
             (
                 "chrome",
-                r"C:\Program Files\Google\Chrome\Application\chrome.exe",
+                r"C:\Program Files\Google\Chrome\Application\chrome.exe".to_string(),
             ),
             (
                 "brave",
-                r"C:\Program Files\BraveSoftware\Brave-Browser\Application\brave.exe",
+                r"C:\Program Files\BraveSoftware\Brave-Browser\Application\brave.exe".to_string(),
             ),
             (
                 "edge",
-                r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
+                r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe".to_string(),
             ),
-            ("firefox", r"C:\Program Files\Mozilla Firefox\firefox.exe"),
+            (
+                "firefox",
+                r"C:\Program Files\Mozilla Firefox\firefox.exe".to_string(),
+            ),
         ];
 
+        if let Ok(local_app_data) = std::env::var("LOCALAPPDATA") {
+            let store_ff = PathBuf::from(local_app_data)
+                .join("Microsoft")
+                .join("WindowsApps")
+                .join("firefox.exe");
+            candidates.push(("firefox", store_ff.to_string_lossy().to_string()));
+        }
+
         for (name, path) in candidates {
-            if Path::new(path).exists() {
+            if !browsers.contains_key(name) && Path::new(&path).exists() {
                 browsers.insert(
                     name.to_string(),
                     BrowserConfig {
-                        path: path.to_string(),
+                        path,
                         args: vec!["{url}".to_string()],
                     },
                 );
@@ -96,14 +107,39 @@ impl Default for AppConfig {
 }
 
 pub fn default_config_path() -> PathBuf {
-    std::env::current_exe()
-        .ok()
-        .and_then(|p| p.parent().map(|d| d.join("config.json")))
-        .unwrap_or_else(|| PathBuf::from("config.json"))
+    if let Some(app_data) = std::env::var_os("APPDATA") {
+        if !app_data.is_empty() {
+            return PathBuf::from(app_data).join("url-router").join("config.json");
+        }
+    }
+    if let Some(home) = std::env::var_os("HOME") {
+        if !home.is_empty() {
+            return PathBuf::from(home)
+                .join(".config")
+                .join("url-router")
+                .join("config.json");
+        }
+    }
+    PathBuf::from("config.json")
 }
 
 pub fn load_config(path: &Path) -> Result<AppConfig, String> {
     if !path.exists() {
+        // Если рядом с exe остался старый config.json — мигрируем его в единый путь
+        if let Some(legacy) = std::env::current_exe()
+            .ok()
+            .and_then(|p| p.parent().map(|d| d.join("config.json")))
+        {
+            if legacy != path && legacy.exists() {
+                if let Ok(raw) = fs::read_to_string(&legacy) {
+                    if let Ok(cfg) = serde_json::from_str::<AppConfig>(&raw) {
+                        let _ = save_config(path, &cfg);
+                        return Ok(cfg);
+                    }
+                }
+            }
+        }
+
         let cfg = AppConfig::default();
         let _ = save_config(path, &cfg);
         return Ok(cfg);
