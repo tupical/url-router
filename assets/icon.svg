@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">
+  <defs>
+    <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#0F172A"/>
+      <stop offset="100%" stop-color="#1E293B"/>
+    </linearGradient>
+    <linearGradient id="accent" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#38BDF8"/>
+      <stop offset="100%" stop-color="#3B82F6"/>
+    </linearGradient>
+    <linearGradient id="accent2" x1="0%" y1="100%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#22D3EE"/>
+      <stop offset="100%" stop-color="#60A5FA"/>
+    </linearGradient>
+  </defs>
+  <rect x="12" y="12" width="232" height="232" rx="54" fill="url(#bg)" stroke="#334155" stroke-width="6"/>
+  <!-- Incoming stem + upper/lower routing branches -->
+  <path d="M56 128 H118 C138 128 144 82 172 82 H194" fill="none" stroke="url(#accent)" stroke-width="20" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M118 128 C138 128 144 174 172 174 H194" fill="none" stroke="url(#accent2)" stroke-width="20" stroke-linecap="round" stroke-linejoin="round"/>
+  <!-- Upper arrowhead -->
+  <path d="M174 60 L202 82 L174 104" fill="none" stroke="url(#accent)" stroke-width="20" stroke-linecap="round" stroke-linejoin="round"/>
+  <!-- Lower arrowhead -->
+  <path d="M174 152 L202 174 L174 196" fill="none" stroke="url(#accent2)" stroke-width="20" stroke-linecap="round" stroke-linejoin="round"/>
+  <!-- Origin node -->
+  <circle cx="56" cy="128" r="14" fill="#38BDF8"/>
+</svg>

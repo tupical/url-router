@@ -1,6 +1,6 @@
 use crate::config::{
-    join_args_string, load_config, save_config, split_args_string, AppConfig, BrowserConfig,
-    RuleConfig,
+    discover_browsers, join_args_string, load_config, save_config, split_args_string, AppConfig,
+    BrowserConfig, RuleConfig,
 };
 use crate::icon::generate_rgba_icon;
 use crate::registry;
@@ -445,10 +445,24 @@ impl UrlRouterView {
     fn set_enabled(&mut self, new_val: bool, cx: &mut Context<Self>) {
         self.enabled = new_val;
         self.update_tray_state();
+
+        let mut opened_settings = false;
+        if self.enabled {
+            if !self.is_registered && registry::register_browser().is_ok() {
+                self.is_registered = true;
+            }
+            if !registry::is_default_browser() {
+                registry::open_default_apps_settings();
+                opened_settings = true;
+            }
+        }
+
         if let Ok(cfg) = self.build_config(cx) {
             match save_config(&self.config_path, &cfg) {
                 Ok(()) => {
-                    let msg = if self.enabled {
+                    let msg = if self.enabled && opened_settings {
+                        "Открыта страница URL Router — нажмите «По умолчанию»"
+                    } else if self.enabled {
                         "Маршрутизация включена"
                     } else {
                         "Маршрутизация выключена (все ссылки -> браузер по умолчанию)"
@@ -871,26 +885,103 @@ impl UrlRouterView {
                     .justify_between()
                     .gap(px(12.0))
                     .child(
-                        btn("add-browser-btn", "Добавить", BtnStyle::Primary, false).on_click(
-                            cx.listener(|this, _, _window, cx| {
-                                let existing = this.browser_names(cx);
-                                let mut n = this.browsers.len() + 1;
-                                let mut candidate = format!("browser-{}", n);
-                                while existing.iter().any(|e| e.eq_ignore_ascii_case(&candidate)) {
-                                    n += 1;
-                                    candidate = format!("browser-{}", n);
-                                }
-                                let row = this.make_browser_row(
-                                    candidate,
-                                    String::new(),
-                                    "{url}".to_string(),
-                                    cx,
-                                );
-                                this.browsers.push(row);
-                                this.dirty = true;
-                                cx.notify();
-                            }),
-                        ),
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(8.0))
+                            .child(
+                                btn("add-browser-btn", "Добавить", BtnStyle::Primary, false)
+                                    .on_click(cx.listener(|this, _, _window, cx| {
+                                        let existing = this.browser_names(cx);
+                                        let mut n = this.browsers.len() + 1;
+                                        let mut candidate = format!("browser-{}", n);
+                                        while existing
+                                            .iter()
+                                            .any(|e| e.eq_ignore_ascii_case(&candidate))
+                                        {
+                                            n += 1;
+                                            candidate = format!("browser-{}", n);
+                                        }
+                                        let row = this.make_browser_row(
+                                            candidate,
+                                            String::new(),
+                                            "{url}".to_string(),
+                                            cx,
+                                        );
+                                        this.browsers.push(row);
+                                        this.dirty = true;
+                                        cx.notify();
+                                    })),
+                            )
+                            .child(
+                                btn(
+                                    "discover-browsers-btn",
+                                    "Найти браузеры",
+                                    BtnStyle::Secondary,
+                                    false,
+                                )
+                                .on_click(cx.listener(|this, _, _window, cx| {
+                                    let found = discover_browsers();
+                                    let mut existing_paths: Vec<String> = this
+                                        .browsers
+                                        .iter()
+                                        .map(|b| {
+                                            b.path_input
+                                                .read(cx)
+                                                .value()
+                                                .trim()
+                                                .to_ascii_lowercase()
+                                        })
+                                        .collect();
+                                    let mut existing_names = this.browser_names(cx);
+                                    let mut added = 0usize;
+
+                                    for (name, cfg) in found {
+                                        let norm_path = cfg.path.to_ascii_lowercase();
+                                        if existing_paths.contains(&norm_path) {
+                                            continue;
+                                        }
+                                        let mut key = name;
+                                        if existing_names
+                                            .iter()
+                                            .any(|e| e.eq_ignore_ascii_case(&key))
+                                        {
+                                            let mut n = 2;
+                                            while existing_names.iter().any(|e| {
+                                                e.eq_ignore_ascii_case(&format!("{}-{}", key, n))
+                                            }) {
+                                                n += 1;
+                                            }
+                                            key = format!("{}-{}", key, n);
+                                        }
+                                        let args_text = join_args_string(&cfg.args);
+                                        let row = this.make_browser_row(
+                                            key.clone(),
+                                            cfg.path,
+                                            args_text,
+                                            cx,
+                                        );
+                                        this.browsers.push(row);
+                                        existing_paths.push(norm_path);
+                                        existing_names.push(key);
+                                        added += 1;
+                                    }
+
+                                    if added > 0 {
+                                        this.dirty = true;
+                                        this.status_message = Some((
+                                            format!("Найдено новых браузеров: {}", added),
+                                            false,
+                                        ));
+                                    } else {
+                                        this.status_message = Some((
+                                            "Новых браузеров не найдено".to_string(),
+                                            false,
+                                        ));
+                                    }
+                                    cx.notify();
+                                })),
+                            ),
                     )
                     .child(
                         div()

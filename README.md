@@ -1,48 +1,62 @@
-# URL Router
+<p align="center">
+  <img src="assets/icon.svg" alt="URL Router" width="96" height="96" />
+</p>
 
-Открывает ссылки в нужном браузере по правилам домена.
+<h1 align="center">URL Router</h1>
 
-## Возможности
+<p align="center">
+  Открывает ссылки в нужном браузере по правилам домена.
+</p>
 
-- **Редактор правил**:
-  - Добавление, удаление, выбор браузера.
-  - Форматы `match`: `example.com`, `.example.com` (домен + поддомены), `*.example.com` (только поддомены), `site.com/path/*`, `re:regex`.
-- **Редактор браузеров**:
-  - Добавление, удаление выбираемого браузера.
-  - Поддержка произвольных аргументов (например, профилей Chrome: `--profile-directory="Profile 1" {url}`).
-- **Мгновенная маршрутизация**: ссылка сразу передаётся нужному браузеру.
+<p align="center">
+  <a href="https://github.com/tupical/url-router/releases/latest">
+    <img src="https://img.shields.io/github/v/release/tupical/url-router?style=flat-square&color=38bdf8" alt="Release" />
+  </a>
+  <img src="https://img.shields.io/badge/platform-Windows-0f172a?style=flat-square" alt="Windows" />
+  <img src="https://img.shields.io/badge/UI-GPUI-3b82f6?style=flat-square" alt="GPUI" />
+  <a href="LICENSE">
+    <img src="https://img.shields.io/github/license/tupical/url-router?style=flat-square" alt="License" />
+  </a>
+</p>
 
-## Сборка для Windows (`x86_64-pc-windows-msvc`)
+---
 
-GPUI на Windows использует DirectX 11 / DirectWrite и требует таргет `x86_64-pc-windows-msvc`.
+## Быстрый старт
 
-### Из WSL (кросс-компиляция через `cargo-xwin`)
+1. Скачайте `url-router.exe` из [последнего релиза](https://github.com/tupical/url-router/releases/latest).
+2. Запустите — при первом старте автоматически найдутся установленные браузеры.
+3. Нажмите **Включено** (если URL Router ещё не выбран браузером по умолчанию, откроется страница **Приложения по умолчанию → URL Router**).
 
-```bash
-rustup target add x86_64-pc-windows-msvc
-cargo install --locked cargo-xwin
-cargo xwin build --release --target x86_64-pc-windows-msvc
-```
+Конфигурация хранится в `%APPDATA%\url-router\config.json`.
 
-### Нативно на Windows (Visual Studio Build Tools + Rust MSVC)
+## Правила
+
+Правила проверяются сверху вниз, срабатывает первое совпадение. Если ничего не подошло (или маршрутизация выключена), ссылка открывается в браузере по умолчанию.
+
+| Формат | Пример | Что матчит |
+| --- | --- | --- |
+| Точный домен | `github.com` | только `github.com` |
+| Домен и поддомены | `.github.com` | `github.com`, `gist.github.com`, `a.b.github.com` |
+| Только поддомены | `*.github.com` | `gist.github.com`, но не `github.com` |
+| Домен и путь | `github.com/org/*` | любые ссылки внутри `github.com/org/` |
+| Регулярное выражение | `re:^https://.*\.local/` | проверка по полному URL |
+
+Для одного браузера можно добавить несколько записей с разными аргументами (например, профили Chrome: `--profile-directory="Profile 1" {url}`).
+
+## CLI
 
 ```powershell
-cargo build --release
+.\url-router.exe                         # окно настроек + трей
+.\url-router.exe --tray                  # запуск свёрнутым в трей
+.\url-router.exe --dry-run https://...   # проверить выбор браузера без запуска
+.\url-router.exe --config path.json ...  # использовать другой конфиг
+.\url-router.exe --register              # зарегистрировать в HKCU
+.\url-router.exe --unregister            # удалить регистрацию из HKCU
 ```
 
-## Команды
+## Сборка
 
 ```powershell
-# Открыть окно настроек + иконку в трее
-.\url-router.exe
-
-# Запустить сразу свёрнутым в трей
-.\url-router.exe --tray
-
-# Проверить маршрутизацию без запуска браузера
-.\url-router.exe --dry-run https://gist.github.com/test
-
-# Зарегистрировать / удалить регистрацию в Windows (HKCU, без админа)
-.\url-router.exe --register
-.\url-router.exe --unregister
+# Нативно на Windows (Rust MSVC)
+cargo build --release --target x86_64-pc-windows-msvc
 ```

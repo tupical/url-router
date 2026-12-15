@@ -35,53 +35,189 @@ pub struct AppConfig {
     pub rules: Vec<RuleConfig>,
 }
 
-impl Default for AppConfig {
-    fn default() -> Self {
-        let mut browsers = BTreeMap::new();
-        let mut candidates: Vec<(&str, String)> = vec![
-            (
-                "chrome",
-                r"C:\Program Files\Google\Chrome\Application\chrome.exe".to_string(),
-            ),
-            (
-                "brave",
-                r"C:\Program Files\BraveSoftware\Brave-Browser\Application\brave.exe".to_string(),
-            ),
-            (
-                "edge",
-                r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe".to_string(),
-            ),
-            (
-                "firefox",
-                r"C:\Program Files\Mozilla Firefox\firefox.exe".to_string(),
-            ),
-        ];
+pub fn discover_browsers() -> BTreeMap<String, BrowserConfig> {
+    let mut browsers = BTreeMap::new();
+    let mut seen_paths: Vec<String> = Vec::new();
 
-        if let Ok(local_app_data) = std::env::var("LOCALAPPDATA") {
-            let store_ff = PathBuf::from(local_app_data)
-                .join("Microsoft")
-                .join("WindowsApps")
-                .join("firefox.exe");
-            candidates.push(("firefox", store_ff.to_string_lossy().to_string()));
+    let mut try_add = |name: String, path: String| {
+        if path.trim().is_empty() || !Path::new(&path).exists() {
+            return;
+        }
+        let norm_path = path.to_ascii_lowercase();
+        if seen_paths.contains(&norm_path) {
+            return;
+        }
+        // Не добавляем сам url-router.exe
+        if norm_path.ends_with("url-router.exe") {
+            return;
         }
 
-        for (name, path) in candidates {
-            if !browsers.contains_key(name) && Path::new(&path).exists() {
-                browsers.insert(
-                    name.to_string(),
-                    BrowserConfig {
-                        path,
-                        args: vec!["{url}".to_string()],
-                    },
-                );
+        let mut key = name;
+        if browsers.contains_key(&key) {
+            let mut n = 2;
+            while browsers.contains_key(&format!("{}-{}", key, n)) {
+                n += 1;
+            }
+            key = format!("{}-{}", key, n);
+        }
+
+        seen_paths.push(norm_path);
+        browsers.insert(
+            key,
+            BrowserConfig {
+                path,
+                args: vec!["{url}".to_string()],
+            },
+        );
+    };
+
+    // 1. Сначала известные стабильные пути (включая WindowsApps alias для Firefox из Store)
+    let mut candidates: Vec<(&str, String)> = vec![
+        (
+            "chrome",
+            r"C:\Program Files\Google\Chrome\Application\chrome.exe".to_string(),
+        ),
+        (
+            "chrome",
+            r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe".to_string(),
+        ),
+        (
+            "brave",
+            r"C:\Program Files\BraveSoftware\Brave-Browser\Application\brave.exe".to_string(),
+        ),
+        (
+            "firefox",
+            r"C:\Program Files\Mozilla Firefox\firefox.exe".to_string(),
+        ),
+        (
+            "edge",
+            r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe".to_string(),
+        ),
+        (
+            "edge",
+            r"C:\Program Files\Microsoft\Edge\Application\msedge.exe".to_string(),
+        ),
+        (
+            "vivaldi",
+            r"C:\Program Files\Vivaldi\Application\vivaldi.exe".to_string(),
+        ),
+        (
+            "zen",
+            r"C:\Program Files\Zen Browser\zen.exe".to_string(),
+        ),
+        (
+            "librewolf",
+            r"C:\Program Files\LibreWolf\librewolf.exe".to_string(),
+        ),
+        (
+            "floorp",
+            r"C:\Program Files\Ablaze Floorp\floorp.exe".to_string(),
+        ),
+    ];
+
+    if let Ok(local_app_data) = std::env::var("LOCALAPPDATA") {
+        let base = PathBuf::from(&local_app_data);
+        candidates.push((
+            "firefox",
+            base.join(r"Microsoft\WindowsApps\firefox.exe")
+                .to_string_lossy()
+                .to_string(),
+        ));
+        candidates.push((
+            "chrome",
+            base.join(r"Google\Chrome\Application\chrome.exe")
+                .to_string_lossy()
+                .to_string(),
+        ));
+        candidates.push((
+            "brave",
+            base.join(r"BraveSoftware\Brave-Browser\Application\brave.exe")
+                .to_string_lossy()
+                .to_string(),
+        ));
+        candidates.push((
+            "vivaldi",
+            base.join(r"Vivaldi\Application\vivaldi.exe")
+                .to_string_lossy()
+                .to_string(),
+        ));
+        candidates.push((
+            "opera",
+            base.join(r"Programs\Opera\opera.exe")
+                .to_string_lossy()
+                .to_string(),
+        ));
+        candidates.push((
+            "opera-gx",
+            base.join(r"Programs\Opera GX\opera.exe")
+                .to_string_lossy()
+                .to_string(),
+        ));
+        candidates.push((
+            "yandex",
+            base.join(r"Yandex\YandexBrowser\Application\browser.exe")
+                .to_string_lossy()
+                .to_string(),
+        ));
+        candidates.push((
+            "arc",
+            base.join(r"Microsoft\WindowsApps\Arc.exe")
+                .to_string_lossy()
+                .to_string(),
+        ));
+    }
+
+    for (name, path) in candidates {
+        try_add(name.to_string(), path);
+    }
+
+    // 2. Дополняем браузерами, зарегистрированными в реестре Windows (StartMenuInternet)
+    for (name, path) in crate::registry::discover_registry_browsers() {
+        try_add(name, path);
+    }
+
+    browsers
+}
+
+impl Default for AppConfig {
+    fn default() -> Self {
+        let mut browsers = discover_browsers();
+
+        // Пытаемся выбрать текущий системный браузер по умолчанию
+        let mut default_browser = String::new();
+        if let Some(prog_id) = crate::registry::detect_system_default_browser_prog_id() {
+            let lower = prog_id.to_ascii_lowercase();
+            let preferred = if lower.contains("firefox") {
+                Some("firefox")
+            } else if lower.contains("brave") {
+                Some("brave")
+            } else if lower.contains("chrome") {
+                Some("chrome")
+            } else if lower.contains("edge") {
+                Some("edge")
+            } else if lower.contains("vivaldi") {
+                Some("vivaldi")
+            } else if lower.contains("opera") {
+                Some("opera")
+            } else if lower.contains("yandex") {
+                Some("yandex")
+            } else {
+                None
+            };
+            if let Some(p) = preferred {
+                if browsers.contains_key(p) {
+                    default_browser = p.to_string();
+                }
             }
         }
 
-        let default_browser = browsers
-            .keys()
-            .next()
-            .cloned()
-            .unwrap_or_else(|| "chrome".to_string());
+        if default_browser.is_empty() {
+            default_browser = browsers
+                .keys()
+                .next()
+                .cloned()
+                .unwrap_or_else(|| "chrome".to_string());
+        }
 
         if browsers.is_empty() {
             browsers.insert(
@@ -95,13 +231,10 @@ impl Default for AppConfig {
 
         Self {
             enabled: true,
-            default_browser: default_browser.clone(),
+            default_browser,
             log_file: String::new(),
             browsers,
-            rules: vec![RuleConfig {
-                pattern: ".github.com".to_string(),
-                browser: default_browser,
-            }],
+            rules: Vec::new(),
         }
     }
 }

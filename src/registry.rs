@@ -1,8 +1,9 @@
 #[cfg(windows)]
 mod imp {
+    use std::path::Path;
     use std::ptr;
     use windows_sys::Win32::UI::Shell::{SHChangeNotify, SHCNE_ASSOCCHANGED, SHCNF_IDLIST};
-    use winreg::enums::HKEY_CURRENT_USER;
+    use winreg::enums::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE};
     use winreg::RegKey;
 
     const APP_ID: &str = "URLRouter";
@@ -17,6 +18,138 @@ mod imp {
             return val.is_ok();
         }
         false
+    }
+
+    pub fn is_default_browser() -> bool {
+        let hkcu = RegKey::predef(HKEY_CURRENT_USER);
+        let check = |proto: &str| -> bool {
+            let path = format!(
+                r"Software\Microsoft\Windows\Shell\Associations\UrlAssociations\{}\UserChoice",
+                proto
+            );
+            hkcu.open_subkey(&path)
+                .ok()
+                .and_then(|k| k.get_value::<String, _>("ProgId").ok())
+                .map(|v| v.eq_ignore_ascii_case(PROG_ID))
+                .unwrap_or(false)
+        };
+        check("http") && check("https")
+    }
+
+    pub fn detect_system_default_browser_prog_id() -> Option<String> {
+        let hkcu = RegKey::predef(HKEY_CURRENT_USER);
+        hkcu.open_subkey(
+            r"Software\Microsoft\Windows\Shell\Associations\UrlAssociations\https\UserChoice",
+        )
+        .ok()
+        .and_then(|k| k.get_value::<String, _>("ProgId").ok())
+        .filter(|v| !v.eq_ignore_ascii_case(PROG_ID))
+    }
+
+    /// Сканирует реестр StartMenuInternet (HKLM и HKCU) и возвращает найденные (имя, путь к exe).
+    pub fn discover_registry_browsers() -> Vec<(String, String)> {
+        let mut found = Vec::new();
+        let roots = [
+            RegKey::predef(HKEY_LOCAL_MACHINE),
+            RegKey::predef(HKEY_CURRENT_USER),
+        ];
+
+        for root in &roots {
+            let Ok(clients) = root.open_subkey(r"SOFTWARE\Clients\StartMenuInternet") else {
+                continue;
+            };
+            for sub_name in clients.enum_keys().flatten() {
+                let lower = sub_name.to_ascii_lowercase();
+                if lower.contains("iexplore") || lower == "urlrouter" {
+                    continue;
+                }
+                let cmd_path = format!(r"{}\shell\open\command", sub_name);
+                let Ok(cmd_key) = clients.open_subkey(&cmd_path) else {
+                    continue;
+                };
+                let Ok(raw_cmd) = cmd_key.get_value::<String, _>("") else {
+                    continue;
+                };
+                if let Some(exe) = extract_exe_path(&raw_cmd) {
+                    if Path::new(&exe).exists() {
+                        let friendly = normalize_browser_name(&sub_name, &exe);
+                        found.push((friendly, exe));
+                    }
+                }
+            }
+        }
+
+        found
+    }
+
+    fn extract_exe_path(raw: &str) -> Option<String> {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            return None;
+        }
+        if let Some(rest) = trimmed.strip_prefix('"') {
+            if let Some(end) = rest.find('"') {
+                return Some(rest[..end].to_string());
+            }
+        }
+        let lower = trimmed.to_ascii_lowercase();
+        if let Some(pos) = lower.find(".exe") {
+            return Some(trimmed[..pos + 4].trim_matches('"').to_string());
+        }
+        trimmed.split_whitespace().next().map(|s| s.to_string())
+    }
+
+    fn normalize_browser_name(reg_key: &str, exe_path: &str) -> String {
+        let combined = format!(
+            "{} {}",
+            reg_key.to_ascii_lowercase(),
+            exe_path.to_ascii_lowercase()
+        );
+        if combined.contains("brave") {
+            return "brave".to_string();
+        }
+        if combined.contains("firefox") {
+            return "firefox".to_string();
+        }
+        if combined.contains("chrome") && !combined.contains("chromium") {
+            return "chrome".to_string();
+        }
+        if combined.contains("msedge") || combined.contains("edge") {
+            return "edge".to_string();
+        }
+        if combined.contains("vivaldi") {
+            return "vivaldi".to_string();
+        }
+        if combined.contains("opera gx") {
+            return "opera-gx".to_string();
+        }
+        if combined.contains("opera") {
+            return "opera".to_string();
+        }
+        if combined.contains("yandex") {
+            return "yandex".to_string();
+        }
+        if combined.contains("zen") {
+            return "zen".to_string();
+        }
+        if combined.contains("arc") {
+            return "arc".to_string();
+        }
+        if combined.contains("librewolf") {
+            return "librewolf".to_string();
+        }
+        if combined.contains("floorp") {
+            return "floorp".to_string();
+        }
+        if combined.contains("chromium") {
+            return "chromium".to_string();
+        }
+
+        Path::new(exe_path)
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or(reg_key)
+            .to_ascii_lowercase()
     }
 
     pub fn register_browser() -> Result<(), String> {
@@ -99,7 +232,12 @@ mod imp {
             .map_err(|e| e.to_string())?;
 
         unsafe {
-            SHChangeNotify(SHCNE_ASSOCCHANGED as i32, SHCNF_IDLIST, ptr::null(), ptr::null());
+            SHChangeNotify(
+                SHCNE_ASSOCCHANGED as i32,
+                SHCNF_IDLIST,
+                ptr::null(),
+                ptr::null(),
+            );
         }
 
         Ok(())
@@ -119,15 +257,22 @@ mod imp {
         let _ = hkcu.delete_subkey_all(format!(r"Software\Classes\{}", PROG_ID));
 
         unsafe {
-            SHChangeNotify(SHCNE_ASSOCCHANGED as i32, SHCNF_IDLIST, ptr::null(), ptr::null());
+            SHChangeNotify(
+                SHCNE_ASSOCCHANGED as i32,
+                SHCNF_IDLIST,
+                ptr::null(),
+                ptr::null(),
+            );
         }
 
         Ok(())
     }
 
     pub fn open_default_apps_settings() {
+        // В Windows 11 открывает сразу страницу URL Router с кнопкой «По умолчанию»
+        let uri = format!("ms-settings:defaultapps?registeredAppUser={}", APP_ID);
         let _ = std::process::Command::new("cmd")
-            .args(["/C", "start", "", "ms-settings:defaultapps"])
+            .args(["/C", "start", "", &uri])
             .spawn();
     }
 }
@@ -136,6 +281,15 @@ mod imp {
 mod imp {
     pub fn is_registered() -> bool {
         false
+    }
+    pub fn is_default_browser() -> bool {
+        false
+    }
+    pub fn detect_system_default_browser_prog_id() -> Option<String> {
+        None
+    }
+    pub fn discover_registry_browsers() -> Vec<(String, String)> {
+        Vec::new()
     }
     pub fn register_browser() -> Result<(), String> {
         Err("Регистрация в реестре поддерживается только на Windows.".to_string())
