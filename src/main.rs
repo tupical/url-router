@@ -5,6 +5,7 @@ mod gui;
 mod icon;
 mod registry;
 mod router;
+mod text_input;
 
 use config::{default_config_path, load_config};
 use router::{launch_url, resolve_route};

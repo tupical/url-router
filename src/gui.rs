@@ -5,15 +5,13 @@ use crate::config::{
 use crate::icon::generate_rgba_icon;
 use crate::registry;
 use crate::router::resolve_route;
+use crate::text_input::{self, TextInput, TextInputEvent};
 use gpui::{
-    div, prelude::*, px, size, App, AppContext, Bounds, Context, Entity, InteractiveElement,
-    IntoElement, ParentElement, PathPromptOptions, Render, SharedString,
-    StatefulInteractiveElement, Styled, Subscription, Window, WindowBounds, WindowOptions,
+    div, prelude::*, px, rgb, size, App, AppContext, Bounds, Context, CursorStyle, ElementId,
+    Entity, InteractiveElement, IntoElement, ParentElement, PathPromptOptions, Render,
+    SharedString, StatefulInteractiveElement, Styled, Subscription, Window, WindowBounds,
+    WindowOptions,
 };
-use gpui_component::button::{Button, ButtonVariants as _};
-use gpui_component::input::{Input, InputEvent, InputState};
-use gpui_component::switch::Switch;
-use gpui_component::{h_flex, v_flex, ActiveTheme as _, Disableable as _, Root, Sizable as _};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, Sender};
@@ -23,23 +21,85 @@ use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, 
 
 const WINDOW_TITLE: &str = "URL Router";
 
+// Цветовая палитра (тёмная, чистая)
+const BG_MAIN: u32 = 0x161b22;
+const BG_CARD: u32 = 0x1c2128;
+const BG_HEADER: u32 = 0x0d1117;
+const BORDER: u32 = 0x30363d;
+const TEXT_PRIMARY: u32 = 0xe6edf3;
+const TEXT_MUTED: u32 = 0x8b949e;
+const ACCENT: u32 = 0x1f6feb;
+const ACCENT_HOVER: u32 = 0x388bfd;
+const SUCCESS: u32 = 0x238636;
+const SUCCESS_TEXT: u32 = 0x3fb950;
+const DANGER: u32 = 0xda3633;
+const DANGER_HOVER: u32 = 0xf85149;
+const BTN_SECONDARY: u32 = 0x21262d;
+const BTN_SECONDARY_HOVER: u32 = 0x30363d;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ActiveTab {
     Rules,
     Browsers,
 }
 
+#[derive(Debug, Clone, Copy)]
+enum BtnStyle {
+    Primary,
+    Secondary,
+    Danger,
+    Ghost,
+}
+
+fn btn(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    style: BtnStyle,
+    disabled: bool,
+) -> gpui::Stateful<gpui::Div> {
+    let (bg, hover_bg, text_col, border_col) = match style {
+        BtnStyle::Primary => (ACCENT, ACCENT_HOVER, 0xffffff, ACCENT),
+        BtnStyle::Secondary => (BTN_SECONDARY, BTN_SECONDARY_HOVER, TEXT_PRIMARY, BORDER),
+        BtnStyle::Danger => (DANGER, DANGER_HOVER, 0xffffff, DANGER),
+        BtnStyle::Ghost => (BG_MAIN, BTN_SECONDARY, TEXT_MUTED, BG_MAIN),
+    };
+
+    let mut el = div()
+        .id(id)
+        .flex()
+        .items_center()
+        .justify_center()
+        .h(px(30.0))
+        .px(px(10.0))
+        .rounded(px(6.0))
+        .text_size(px(13.0))
+        .text_color(rgb(text_col))
+        .border_1()
+        .border_color(rgb(border_col))
+        .bg(rgb(bg))
+        .child(label.into());
+
+    if disabled {
+        el = el.opacity(0.45);
+    } else {
+        el = el
+            .cursor(CursorStyle::PointingHand)
+            .hover(move |s| s.bg(rgb(hover_bg)));
+    }
+    el
+}
+
 struct BrowserRow {
     id: usize,
-    name_input: Entity<InputState>,
-    path_input: Entity<InputState>,
-    args_input: Entity<InputState>,
+    name_input: Entity<TextInput>,
+    path_input: Entity<TextInput>,
+    args_input: Entity<TextInput>,
     _subs: Vec<Subscription>,
 }
 
 struct RuleRow {
     id: usize,
-    pattern_input: Entity<InputState>,
+    pattern_input: Entity<TextInput>,
     browser: String,
     _subs: Vec<Subscription>,
 }
@@ -55,7 +115,7 @@ pub fn run_gui(config_path: PathBuf, start_hidden: bool) -> Result<(), String> {
     let config = load_config(&config_path)?;
 
     gpui_platform::application().run(move |cx: &mut App| {
-        gpui_component::init(cx);
+        text_input::bind_keys(cx);
 
         let bounds = Bounds::centered(None, size(px(820.0), px(580.0)), cx);
         let options = WindowOptions {
@@ -72,8 +132,7 @@ pub fn run_gui(config_path: PathBuf, start_hidden: bool) -> Result<(), String> {
         let initial_cfg = config.clone();
 
         let open_task = cx.open_window(options, move |window, cx| {
-            let view = cx.new(|cx| UrlRouterView::new(cfg_path, initial_cfg, window, cx));
-            cx.new(|cx| Root::new(view, window, cx))
+            cx.new(|cx| UrlRouterView::new(cfg_path, initial_cfg, window, cx))
         });
 
         cx.spawn(async move |cx| {
@@ -102,7 +161,7 @@ struct UrlRouterView {
     next_id: usize,
     dirty: bool,
     active_tab: ActiveTab,
-    test_url_input: Entity<InputState>,
+    test_url_input: Entity<TextInput>,
     _test_sub: Subscription,
     status_message: Option<(String, bool)>,
     is_registered: bool,
@@ -119,15 +178,12 @@ impl UrlRouterView {
         cx: &mut Context<Self>,
     ) -> Self {
         let test_url_input = cx.new(|cx| {
-            InputState::new(window, cx)
-                .placeholder("https://example.com")
-                .default_value("https://github.com/user/repo")
+            TextInput::new("https://example.com", "https://github.com/user/repo", cx)
         });
-        let test_sub = cx.subscribe(&test_url_input, |this, _, event: &InputEvent, cx| {
-            if matches!(event, InputEvent::Change) {
+        let test_sub = cx.subscribe(&test_url_input, |_, _, event: &TextInputEvent, cx| {
+            if matches!(event, TextInputEvent::Change) {
                 cx.notify();
             }
-            let _ = this;
         });
 
         let (tray_tx, tray_rx) = mpsc::channel::<TrayAction>();
@@ -152,9 +208,8 @@ impl UrlRouterView {
             tray_toggle_item,
         };
 
-        view.populate_from_config(&config, window, cx);
+        view.populate_from_config(&config, cx);
 
-        // При закрытии окна крестиком сворачиваем его в трей вместо выхода
         let weak = cx.weak_entity();
         window.on_window_should_close(cx, move |_window, cx| {
             let should_close = weak
@@ -167,9 +222,7 @@ impl UrlRouterView {
             should_close
         });
 
-        // Фоновый опрос событий трея (каждые 60 мс — практически нулевая нагрузка)
         view.start_tray_poller(tray_rx, window, cx);
-
         view
     }
 
@@ -184,40 +237,27 @@ impl UrlRouterView {
         name: String,
         path: String,
         args_text: String,
-        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> BrowserRow {
         let id = self.alloc_id();
-        let name_input = cx.new(|cx| {
-            InputState::new(window, cx)
-                .placeholder("chrome")
-                .default_value(name)
-        });
-        let path_input = cx.new(|cx| {
-            InputState::new(window, cx)
-                .placeholder(r"C:\Program Files\...\browser.exe")
-                .default_value(path)
-        });
-        let args_input = cx.new(|cx| {
-            InputState::new(window, cx)
-                .placeholder("{url}")
-                .default_value(args_text)
-        });
+        let name_input = cx.new(|cx| TextInput::new("chrome", name, cx));
+        let path_input = cx.new(|cx| TextInput::new(r"C:\Program Files\...\browser.exe", path, cx));
+        let args_input = cx.new(|cx| TextInput::new("{url}", args_text, cx));
 
-        let s1 = cx.subscribe(&name_input, |this, _, ev: &InputEvent, cx| {
-            if matches!(ev, InputEvent::Change) {
+        let s1 = cx.subscribe(&name_input, |this, _, ev: &TextInputEvent, cx| {
+            if matches!(ev, TextInputEvent::Change) {
                 this.dirty = true;
                 cx.notify();
             }
         });
-        let s2 = cx.subscribe(&path_input, |this, _, ev: &InputEvent, cx| {
-            if matches!(ev, InputEvent::Change) {
+        let s2 = cx.subscribe(&path_input, |this, _, ev: &TextInputEvent, cx| {
+            if matches!(ev, TextInputEvent::Change) {
                 this.dirty = true;
                 cx.notify();
             }
         });
-        let s3 = cx.subscribe(&args_input, |this, _, ev: &InputEvent, cx| {
-            if matches!(ev, InputEvent::Change) {
+        let s3 = cx.subscribe(&args_input, |this, _, ev: &TextInputEvent, cx| {
+            if matches!(ev, TextInputEvent::Change) {
                 this.dirty = true;
                 cx.notify();
             }
@@ -236,17 +276,12 @@ impl UrlRouterView {
         &mut self,
         pattern: String,
         browser: String,
-        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> RuleRow {
         let id = self.alloc_id();
-        let pattern_input = cx.new(|cx| {
-            InputState::new(window, cx)
-                .placeholder(".example.com")
-                .default_value(pattern)
-        });
-        let sub = cx.subscribe(&pattern_input, |this, _, ev: &InputEvent, cx| {
-            if matches!(ev, InputEvent::Change) {
+        let pattern_input = cx.new(|cx| TextInput::new(".example.com", pattern, cx));
+        let sub = cx.subscribe(&pattern_input, |this, _, ev: &TextInputEvent, cx| {
+            if matches!(ev, TextInputEvent::Change) {
                 this.dirty = true;
                 cx.notify();
             }
@@ -260,12 +295,7 @@ impl UrlRouterView {
         }
     }
 
-    fn populate_from_config(
-        &mut self,
-        config: &AppConfig,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    fn populate_from_config(&mut self, config: &AppConfig, cx: &mut Context<Self>) {
         self.enabled = config.enabled;
         self.default_browser = config.default_browser.clone();
         self.log_file = config.log_file.clone();
@@ -277,13 +307,13 @@ impl UrlRouterView {
             } else {
                 join_args_string(&bcfg.args)
             };
-            let row = self.make_browser_row(name.clone(), bcfg.path.clone(), args_text, window, cx);
+            let row = self.make_browser_row(name.clone(), bcfg.path.clone(), args_text, cx);
             self.browsers.push(row);
         }
 
         self.rules.clear();
         for rule in &config.rules {
-            let row = self.make_rule_row(rule.pattern.clone(), rule.browser.clone(), window, cx);
+            let row = self.make_rule_row(rule.pattern.clone(), rule.browser.clone(), cx);
             self.rules.push(row);
         }
     }
@@ -399,10 +429,10 @@ impl UrlRouterView {
         cx.notify();
     }
 
-    fn reload_from_disk(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn reload_from_disk(&mut self, cx: &mut Context<Self>) {
         match load_config(&self.config_path) {
             Ok(cfg) => {
-                self.populate_from_config(&cfg, window, cx);
+                self.populate_from_config(&cfg, cx);
                 self.dirty = false;
                 self.update_tray_state();
                 self.status_message = Some(("Изменения отменены".to_string(), false));
@@ -463,64 +493,77 @@ impl UrlRouterView {
     }
 
     fn render_header(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme();
-        let names = self.browser_names(cx);
         let default_label = if self.default_browser.is_empty() {
             "(не выбран)".to_string()
         } else {
             self.default_browser.clone()
         };
 
-        let enabled_label = if self.enabled {
-            "Включено"
+        let (toggle_bg, toggle_text) = if self.enabled {
+            (SUCCESS, "● Включено")
         } else {
-            "Выключено"
+            (BTN_SECONDARY, "○ Выключено")
         };
 
-        v_flex()
-            .gap_3()
-            .px_4()
-            .py_3()
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(10.0))
+            .px(px(16.0))
+            .py(px(12.0))
+            .bg(rgb(BG_HEADER))
             .border_b_1()
-            .border_color(theme.border)
+            .border_color(rgb(BORDER))
             .child(
-                h_flex()
-                    .justify_between()
+                div()
+                    .flex()
                     .items_center()
-                    .gap_3()
+                    .justify_between()
+                    .gap(px(12.0))
                     .child(
-                        h_flex()
+                        div()
+                            .flex()
                             .items_center()
-                            .gap_3()
-                            .child(
-                                Switch::new("toggle-enabled")
-                                    .checked(self.enabled)
-                                    .label(enabled_label)
-                                    .on_click(cx.listener(|this, checked: &bool, _window, cx| {
-                                        this.set_enabled(*checked, cx);
-                                    })),
-                            )
+                            .gap(px(12.0))
                             .child(
                                 div()
-                                    .h(px(18.0))
-                                    .w(px(1.0))
-                                    .bg(theme.border),
-                            )
-                            .child(
-                                h_flex()
+                                    .id("toggle-enabled")
+                                    .flex()
                                     .items_center()
-                                    .gap_2()
+                                    .justify_center()
+                                    .h(px(30.0))
+                                    .px(px(12.0))
+                                    .rounded(px(6.0))
+                                    .bg(rgb(toggle_bg))
+                                    .text_color(rgb(0xffffff))
+                                    .text_size(px(13.0))
+                                    .cursor(CursorStyle::PointingHand)
+                                    .on_click(cx.listener(|this, _, _window, cx| {
+                                        this.set_enabled(!this.enabled, cx);
+                                    }))
+                                    .child(toggle_text),
+                            )
+                            .child(div().h(px(18.0)).w(px(1.0)).bg(rgb(BORDER)))
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(8.0))
                                     .child(
                                         div()
-                                            .text_sm()
-                                            .text_color(theme.muted_foreground)
+                                            .text_size(px(13.0))
+                                            .text_color(rgb(TEXT_MUTED))
                                             .child("По умолчанию:"),
                                     )
                                     .child(
-                                        Button::new("default-browser-cycle")
-                                            .small()
-                                            .label(default_label)
-                                            .on_click(cx.listener(move |this, _, _window, cx| {
+                                        btn(
+                                            "default-browser-cycle",
+                                            default_label,
+                                            BtnStyle::Secondary,
+                                            false,
+                                        )
+                                        .on_click(cx.listener(
+                                            |this, _, _window, cx| {
                                                 let names = this.browser_names(cx);
                                                 this.default_browser = Self::cycle_browser(
                                                     &this.default_browser,
@@ -528,19 +571,18 @@ impl UrlRouterView {
                                                 );
                                                 this.dirty = true;
                                                 cx.notify();
-                                            })),
+                                            },
+                                        )),
                                     ),
                             ),
                     )
                     .child(
-                        h_flex()
+                        div()
+                            .flex()
                             .items_center()
-                            .gap_2()
+                            .gap(px(8.0))
                             .child(if self.is_registered {
-                                Button::new("unregister-btn")
-                                    .small()
-                                    .ghost()
-                                    .label("Удалить из Windows")
+                                btn("unregister-btn", "Удалить из Windows", BtnStyle::Ghost, false)
                                     .on_click(cx.listener(|this, _, _window, cx| {
                                         match registry::unregister_browser() {
                                             Ok(()) => {
@@ -556,10 +598,7 @@ impl UrlRouterView {
                                         cx.notify();
                                     }))
                             } else {
-                                Button::new("register-btn")
-                                    .small()
-                                    .secondary()
-                                    .label("Зарегистрировать")
+                                btn("register-btn", "Зарегистрировать", BtnStyle::Secondary, false)
                                     .on_click(cx.listener(|this, _, _window, cx| {
                                         match registry::register_browser() {
                                             Ok(()) => {
@@ -576,55 +615,59 @@ impl UrlRouterView {
                                     }))
                             })
                             .child(
-                                Button::new("win-settings-btn")
-                                    .small()
-                                    .ghost()
-                                    .label("Приложения Windows")
-                                    .on_click(|_, _, _| {
-                                        registry::open_default_apps_settings();
-                                    }),
+                                btn(
+                                    "win-settings-btn",
+                                    "Приложения Windows",
+                                    BtnStyle::Ghost,
+                                    false,
+                                )
+                                .on_click(|_, _, _| {
+                                    registry::open_default_apps_settings();
+                                }),
                             ),
                     ),
             )
             .child(
-                h_flex()
-                    .gap_2()
-                    .child({
-                        let btn = Button::new("tab-rules")
-                            .small()
-                            .label(format!("Правила ({})", self.rules.len()));
-                        let btn = if self.active_tab == ActiveTab::Rules {
-                            btn.primary()
-                        } else {
-                            btn.ghost()
-                        };
-                        btn.on_click(cx.listener(|this, _, _window, cx| {
+                div()
+                    .flex()
+                    .gap(px(8.0))
+                    .child(
+                        btn(
+                            "tab-rules",
+                            format!("Правила ({})", self.rules.len()),
+                            if self.active_tab == ActiveTab::Rules {
+                                BtnStyle::Primary
+                            } else {
+                                BtnStyle::Secondary
+                            },
+                            false,
+                        )
+                        .on_click(cx.listener(|this, _, _window, cx| {
                             this.active_tab = ActiveTab::Rules;
                             cx.notify();
-                        }))
-                    })
-                    .child({
-                        let btn = Button::new("tab-browsers")
-                            .small()
-                            .label(format!("Браузеры ({})", self.browsers.len()));
-                        let btn = if self.active_tab == ActiveTab::Browsers {
-                            btn.primary()
-                        } else {
-                            btn.ghost()
-                        };
-                        btn.on_click(cx.listener(|this, _, _window, cx| {
+                        })),
+                    )
+                    .child(
+                        btn(
+                            "tab-browsers",
+                            format!("Браузеры ({})", self.browsers.len()),
+                            if self.active_tab == ActiveTab::Browsers {
+                                BtnStyle::Primary
+                            } else {
+                                BtnStyle::Secondary
+                            },
+                            false,
+                        )
+                        .on_click(cx.listener(|this, _, _window, cx| {
                             this.active_tab = ActiveTab::Browsers;
                             cx.notify();
-                        }))
-                    })
-                    .when(!names.is_empty(), |row| row),
+                        })),
+                    ),
             )
     }
 
     fn render_rules_tab(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme();
         let rules_len = self.rules.len();
-
         let test_url_val = self.test_url_input.read(cx).value().to_string();
         let test_result = match self.build_config(cx) {
             Ok(cfg) => match resolve_route(&cfg, test_url_val.trim()) {
@@ -638,22 +681,22 @@ impl UrlRouterView {
             Err(e) => Err(e),
         };
 
-        v_flex()
+        div()
+            .flex()
+            .flex_col()
             .flex_1()
             .min_h_0()
-            .gap_3()
-            .p_4()
+            .gap(px(10.0))
+            .p(px(16.0))
             .child(
-                h_flex()
+                div()
+                    .flex()
                     .items_center()
                     .justify_between()
-                    .gap_3()
+                    .gap(px(12.0))
                     .child(
-                        Button::new("add-rule-btn")
-                            .small()
-                            .primary()
-                            .label("+ Добавить правило")
-                            .on_click(cx.listener(|this, _, window, cx| {
+                        btn("add-rule-btn", "+ Добавить правило", BtnStyle::Primary, false)
+                            .on_click(cx.listener(|this, _, _window, cx| {
                                 let default_b = if !this.default_browser.is_empty() {
                                     this.default_browser.clone()
                                 } else {
@@ -662,7 +705,7 @@ impl UrlRouterView {
                                         .next()
                                         .unwrap_or_default()
                                 };
-                                let row = this.make_rule_row(String::new(), default_b, window, cx);
+                                let row = this.make_rule_row(String::new(), default_b, cx);
                                 this.rules.push(row);
                                 this.dirty = true;
                                 cx.notify();
@@ -670,8 +713,8 @@ impl UrlRouterView {
                     )
                     .child(
                         div()
-                            .text_xs()
-                            .text_color(theme.muted_foreground)
+                            .text_size(px(12.0))
+                            .text_color(rgb(TEXT_MUTED))
                             .child("Форматы: example.com | .example.com | *.example.com | site.com/path/* | re:regex"),
                     ),
             )
@@ -682,14 +725,16 @@ impl UrlRouterView {
                     .min_h_0()
                     .overflow_y_scroll()
                     .child(
-                        v_flex()
-                            .gap_2()
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(8.0))
                             .when(self.rules.is_empty(), |col| {
                                 col.child(
                                     div()
-                                        .text_sm()
-                                        .text_color(theme.muted_foreground)
-                                        .py_4()
+                                        .text_size(px(13.0))
+                                        .text_color(rgb(TEXT_MUTED))
+                                        .py(px(16.0))
                                         .child("Список правил пуст. Все ссылки будут открываться в браузере по умолчанию."),
                                 )
                             })
@@ -701,33 +746,34 @@ impl UrlRouterView {
                                     rule.browser.clone()
                                 };
 
-                                h_flex()
+                                div()
                                     .id(("rule-row", row_id))
+                                    .flex()
                                     .items_center()
-                                    .gap_2()
-                                    .p_2()
-                                    .rounded_md()
+                                    .gap(px(8.0))
+                                    .p(px(8.0))
+                                    .rounded(px(6.0))
+                                    .bg(rgb(BG_CARD))
                                     .border_1()
-                                    .border_color(theme.border)
+                                    .border_color(rgb(BORDER))
                                     .child(
                                         div()
-                                            .w(px(26.0))
-                                            .text_sm()
-                                            .text_color(theme.muted_foreground)
+                                            .w(px(24.0))
+                                            .text_size(px(13.0))
+                                            .text_color(rgb(TEXT_MUTED))
                                             .child(format!("{}.", idx + 1)),
                                     )
+                                    .child(div().flex_1().child(rule.pattern_input.clone()))
                                     .child(
-                                        div()
-                                            .flex_1()
-                                            .child(Input::new(&rule.pattern_input).small()),
-                                    )
-                                    .child(
-                                        Button::new(("rule-browser", row_id))
-                                            .small()
-                                            .secondary()
-                                            .min_w(px(120.0))
-                                            .label(browser_label)
-                                            .on_click(cx.listener(move |this, _, _window, cx| {
+                                        btn(
+                                            ("rule-browser", row_id),
+                                            browser_label,
+                                            BtnStyle::Secondary,
+                                            false,
+                                        )
+                                        .min_w(px(110.0))
+                                        .on_click(cx.listener(
+                                            move |this, _, _window, cx| {
                                                 let names = this.browser_names(cx);
                                                 if let Some(r) = this.rules.get_mut(idx) {
                                                     r.browser =
@@ -735,102 +781,98 @@ impl UrlRouterView {
                                                     this.dirty = true;
                                                     cx.notify();
                                                 }
-                                            })),
+                                            },
+                                        )),
                                     )
                                     .child(
-                                        Button::new(("rule-up", row_id))
-                                            .small()
-                                            .ghost()
-                                            .label("↑")
-                                            .disabled(idx == 0)
-                                            .on_click(cx.listener(move |this, _, _window, cx| {
-                                                if idx > 0 && idx < this.rules.len() {
-                                                    this.rules.swap(idx, idx - 1);
-                                                    this.dirty = true;
-                                                    cx.notify();
-                                                }
-                                            })),
+                                        btn(("rule-up", row_id), "↑", BtnStyle::Secondary, idx == 0)
+                                            .on_click(cx.listener(
+                                                move |this, _, _window, cx| {
+                                                    if idx > 0 && idx < this.rules.len() {
+                                                        this.rules.swap(idx, idx - 1);
+                                                        this.dirty = true;
+                                                        cx.notify();
+                                                    }
+                                                },
+                                            )),
                                     )
                                     .child(
-                                        Button::new(("rule-down", row_id))
-                                            .small()
-                                            .ghost()
-                                            .label("↓")
-                                            .disabled(idx + 1 >= rules_len)
-                                            .on_click(cx.listener(move |this, _, _window, cx| {
+                                        btn(
+                                            ("rule-down", row_id),
+                                            "↓",
+                                            BtnStyle::Secondary,
+                                            idx + 1 >= rules_len,
+                                        )
+                                        .on_click(cx.listener(
+                                            move |this, _, _window, cx| {
                                                 if idx + 1 < this.rules.len() {
                                                     this.rules.swap(idx, idx + 1);
                                                     this.dirty = true;
                                                     cx.notify();
                                                 }
-                                            })),
+                                            },
+                                        )),
                                     )
                                     .child(
-                                        Button::new(("rule-del", row_id))
-                                            .small()
-                                            .danger()
-                                            .label("Удалить")
-                                            .on_click(cx.listener(move |this, _, _window, cx| {
-                                                if idx < this.rules.len() {
-                                                    this.rules.remove(idx);
-                                                    this.dirty = true;
-                                                    cx.notify();
-                                                }
-                                            })),
+                                        btn(("rule-del", row_id), "Удалить", BtnStyle::Danger, false)
+                                            .on_click(cx.listener(
+                                                move |this, _, _window, cx| {
+                                                    if idx < this.rules.len() {
+                                                        this.rules.remove(idx);
+                                                        this.dirty = true;
+                                                        cx.notify();
+                                                    }
+                                                },
+                                            )),
                                     )
                             })),
                     ),
             )
             .child(
-                h_flex()
+                div()
+                    .flex()
                     .items_center()
-                    .gap_2()
-                    .pt_2()
+                    .gap(px(8.0))
+                    .pt(px(8.0))
                     .border_t_1()
-                    .border_color(theme.border)
+                    .border_color(rgb(BORDER))
                     .child(
                         div()
-                            .text_sm()
-                            .text_color(theme.muted_foreground)
+                            .text_size(px(13.0))
+                            .text_color(rgb(TEXT_MUTED))
                             .child("Проверка URL:"),
                     )
-                    .child(
-                        div()
-                            .w(px(280.0))
-                            .child(Input::new(&self.test_url_input).small()),
-                    )
+                    .child(div().w(px(280.0)).child(self.test_url_input.clone()))
                     .child(match test_result {
                         Ok(msg) => div()
-                            .text_sm()
-                            .text_color(theme.success)
+                            .text_size(px(13.0))
+                            .text_color(rgb(SUCCESS_TEXT))
                             .child(SharedString::from(msg)),
                         Err(err) => div()
-                            .text_sm()
-                            .text_color(theme.danger)
+                            .text_size(px(13.0))
+                            .text_color(rgb(DANGER_HOVER))
                             .child(SharedString::from(err)),
                     }),
             )
     }
 
     fn render_browsers_tab(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme();
-
-        v_flex()
+        div()
+            .flex()
+            .flex_col()
             .flex_1()
             .min_h_0()
-            .gap_3()
-            .p_4()
+            .gap(px(10.0))
+            .p(px(16.0))
             .child(
-                h_flex()
+                div()
+                    .flex()
                     .items_center()
                     .justify_between()
-                    .gap_3()
+                    .gap(px(12.0))
                     .child(
-                        Button::new("add-browser-btn")
-                            .small()
-                            .primary()
-                            .label("Добавить")
-                            .on_click(cx.listener(|this, _, window, cx| {
+                        btn("add-browser-btn", "Добавить", BtnStyle::Primary, false).on_click(
+                            cx.listener(|this, _, _window, cx| {
                                 let existing = this.browser_names(cx);
                                 let mut n = this.browsers.len() + 1;
                                 let mut candidate = format!("browser-{}", n);
@@ -842,18 +884,18 @@ impl UrlRouterView {
                                     candidate,
                                     String::new(),
                                     "{url}".to_string(),
-                                    window,
                                     cx,
                                 );
                                 this.browsers.push(row);
                                 this.dirty = true;
                                 cx.notify();
-                            })),
+                            }),
+                        ),
                     )
                     .child(
                         div()
-                            .text_xs()
-                            .text_color(theme.muted_foreground)
+                            .text_size(px(12.0))
+                            .text_color(rgb(TEXT_MUTED))
                             .child("Аргументы поддерживают {url}, например: --profile-directory=\"Profile 1\" {url}"),
                     ),
             )
@@ -864,148 +906,147 @@ impl UrlRouterView {
                     .min_h_0()
                     .overflow_y_scroll()
                     .child(
-                        v_flex()
-                            .gap_3()
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(10.0))
                             .children(self.browsers.iter().enumerate().map(|(idx, row)| {
                                 let row_id = row.id;
                                 let path_entity = row.path_input.clone();
 
-                                v_flex()
+                                div()
                                     .id(("browser-card", row_id))
-                                    .gap_2()
-                                    .p_3()
-                                    .rounded_md()
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(8.0))
+                                    .p(px(12.0))
+                                    .rounded(px(6.0))
+                                    .bg(rgb(BG_CARD))
                                     .border_1()
-                                    .border_color(theme.border)
+                                    .border_color(rgb(BORDER))
                                     .child(
-                                        h_flex()
+                                        div()
+                                            .flex()
                                             .items_center()
-                                            .gap_2()
+                                            .gap(px(8.0))
                                             .child(
                                                 div()
-                                                    .w(px(44.0))
-                                                    .text_sm()
-                                                    .text_color(theme.muted_foreground)
+                                                    .w(px(46.0))
+                                                    .text_size(px(13.0))
+                                                    .text_color(rgb(TEXT_MUTED))
                                                     .child("Имя:"),
                                             )
+                                            .child(div().w(px(150.0)).child(row.name_input.clone()))
                                             .child(
                                                 div()
-                                                    .w(px(150.0))
-                                                    .child(Input::new(&row.name_input).small()),
-                                            )
-                                            .child(
-                                                div()
-                                                    .text_sm()
-                                                    .text_color(theme.muted_foreground)
+                                                    .text_size(px(13.0))
+                                                    .text_color(rgb(TEXT_MUTED))
                                                     .child("Аргументы:"),
                                             )
+                                            .child(div().flex_1().child(row.args_input.clone()))
                                             .child(
-                                                div()
-                                                    .flex_1()
-                                                    .child(Input::new(&row.args_input).small()),
-                                            )
-                                            .child(
-                                                Button::new(("browser-del", row_id))
-                                                    .small()
-                                                    .danger()
-                                                    .label("Удалить")
-                                                    .on_click(cx.listener(
-                                                        move |this, _, _window, cx| {
-                                                            if idx < this.browsers.len() {
-                                                                let removed = this.browsers[idx]
-                                                                    .name_input
-                                                                    .read(cx)
-                                                                    .value()
-                                                                    .to_string();
-                                                                this.browsers.remove(idx);
-                                                                if this
-                                                                    .default_browser
-                                                                    .eq_ignore_ascii_case(&removed)
-                                                                {
-                                                                    this.default_browser = this
-                                                                        .browser_names(cx)
-                                                                        .into_iter()
-                                                                        .next()
-                                                                        .unwrap_or_default();
-                                                                }
-                                                                this.dirty = true;
-                                                                cx.notify();
+                                                btn(
+                                                    ("browser-del", row_id),
+                                                    "Удалить",
+                                                    BtnStyle::Danger,
+                                                    false,
+                                                )
+                                                .on_click(cx.listener(
+                                                    move |this, _, _window, cx| {
+                                                        if idx < this.browsers.len() {
+                                                            let removed = this.browsers[idx]
+                                                                .name_input
+                                                                .read(cx)
+                                                                .value()
+                                                                .to_string();
+                                                            this.browsers.remove(idx);
+                                                            if this
+                                                                .default_browser
+                                                                .eq_ignore_ascii_case(&removed)
+                                                            {
+                                                                this.default_browser = this
+                                                                    .browser_names(cx)
+                                                                    .into_iter()
+                                                                    .next()
+                                                                    .unwrap_or_default();
                                                             }
-                                                        },
-                                                    )),
+                                                            this.dirty = true;
+                                                            cx.notify();
+                                                        }
+                                                    },
+                                                )),
                                             ),
                                     )
                                     .child(
-                                        h_flex()
+                                        div()
+                                            .flex()
                                             .items_center()
-                                            .gap_2()
+                                            .gap(px(8.0))
                                             .child(
                                                 div()
-                                                    .w(px(44.0))
-                                                    .text_sm()
-                                                    .text_color(theme.muted_foreground)
+                                                    .w(px(46.0))
+                                                    .text_size(px(13.0))
+                                                    .text_color(rgb(TEXT_MUTED))
                                                     .child("Путь:"),
                                             )
+                                            .child(div().flex_1().child(row.path_input.clone()))
                                             .child(
-                                                div()
-                                                    .flex_1()
-                                                    .child(Input::new(&row.path_input).small()),
-                                            )
-                                            .child(
-                                                Button::new(("browser-path", row_id))
-                                                    .small()
-                                                    .secondary()
-                                                    .label("Путь")
-                                                    .on_click(cx.listener(
-                                                        move |_this, _, window, cx| {
-                                                            let rx = cx.prompt_for_paths(
-                                                                PathPromptOptions {
-                                                                    files: true,
-                                                                    directories: false,
-                                                                    multiple: false,
-                                                                    prompt: Some(
-                                                                        "Выберите исполняемый файл браузера"
-                                                                            .into(),
-                                                                    ),
-                                                                },
-                                                            );
-                                                            let path_entity = path_entity.clone();
-                                                            cx.spawn_in(
-                                                                window,
-                                                                async move |this, cx| {
-                                                                    if let Ok(Ok(Some(paths))) =
-                                                                        rx.await
+                                                btn(
+                                                    ("browser-path", row_id),
+                                                    "Путь",
+                                                    BtnStyle::Secondary,
+                                                    false,
+                                                )
+                                                .on_click(cx.listener(
+                                                    move |_this, _, window, cx| {
+                                                        let rx = cx.prompt_for_paths(
+                                                            PathPromptOptions {
+                                                                files: true,
+                                                                directories: false,
+                                                                multiple: false,
+                                                                prompt: Some(
+                                                                    "Выберите исполняемый файл браузера"
+                                                                        .into(),
+                                                                ),
+                                                            },
+                                                        );
+                                                        let path_entity = path_entity.clone();
+                                                        cx.spawn_in(
+                                                            window,
+                                                            async move |this, cx| {
+                                                                if let Ok(Ok(Some(paths))) =
+                                                                    rx.await
+                                                                {
+                                                                    if let Some(picked) =
+                                                                        paths.into_iter().next()
                                                                     {
-                                                                        if let Some(picked) =
-                                                                            paths.into_iter().next()
-                                                                        {
-                                                                            let picked_str = picked
-                                                                                .to_string_lossy()
-                                                                                .to_string();
-                                                                            let _ = this.update_in(
-                                                                                cx,
-                                                                                |view, window, cx| {
-                                                                                    path_entity.update(
-                                                                                        cx,
-                                                                                        |state, cx| {
-                                                                                            state.set_value(
-                                                                                                picked_str,
-                                                                                                window,
-                                                                                                cx,
-                                                                                            );
-                                                                                        },
-                                                                                    );
-                                                                                    view.dirty = true;
-                                                                                    cx.notify();
-                                                                                },
-                                                                            );
-                                                                        }
+                                                                        let picked_str = picked
+                                                                            .to_string_lossy()
+                                                                            .to_string();
+                                                                        let _ = this.update_in(
+                                                                            cx,
+                                                                            |view, window, cx| {
+                                                                                path_entity.update(
+                                                                                    cx,
+                                                                                    |state, cx| {
+                                                                                        state.set_value(
+                                                                                            picked_str,
+                                                                                            window,
+                                                                                            cx,
+                                                                                        );
+                                                                                    },
+                                                                                );
+                                                                                view.dirty = true;
+                                                                                cx.notify();
+                                                                            },
+                                                                        );
                                                                     }
-                                                                },
-                                                            )
-                                                            .detach();
-                                                        },
-                                                    )),
+                                                                }
+                                                            },
+                                                        )
+                                                        .detach();
+                                                    },
+                                                )),
                                             ),
                                     )
                             })),
@@ -1014,75 +1055,82 @@ impl UrlRouterView {
     }
 
     fn render_footer(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme();
         let save_label = if self.dirty {
             "Сохранить *"
         } else {
             "Сохранить"
         };
 
-        h_flex()
-            .justify_between()
+        div()
+            .flex()
             .items_center()
-            .gap_3()
-            .px_4()
-            .py_3()
+            .justify_between()
+            .gap(px(12.0))
+            .px(px(16.0))
+            .py(px(12.0))
+            .bg(rgb(BG_HEADER))
             .border_t_1()
-            .border_color(theme.border)
+            .border_color(rgb(BORDER))
             .child(
-                h_flex()
+                div()
+                    .flex()
                     .items_center()
-                    .gap_2()
-                    .child({
-                        let btn = Button::new("save-btn").small().label(save_label);
-                        let btn = if self.dirty {
-                            btn.primary()
-                        } else {
-                            btn.secondary()
-                        };
-                        btn.on_click(cx.listener(|this, _, _window, cx| {
-                            this.save_current(cx);
-                        }))
-                    })
+                    .gap(px(8.0))
                     .child(
-                        Button::new("cancel-btn")
-                            .small()
-                            .ghost()
-                            .label("Отменить")
-                            .disabled(!self.dirty)
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.reload_from_disk(window, cx);
-                            })),
+                        btn(
+                            "save-btn",
+                            save_label,
+                            if self.dirty {
+                                BtnStyle::Primary
+                            } else {
+                                BtnStyle::Secondary
+                            },
+                            false,
+                        )
+                        .on_click(cx.listener(|this, _, _window, cx| {
+                            this.save_current(cx);
+                        })),
+                    )
+                    .child(
+                        btn("cancel-btn", "Отменить", BtnStyle::Ghost, !self.dirty).on_click(
+                            cx.listener(|this, _, _window, cx| {
+                                if this.dirty {
+                                    this.reload_from_disk(cx);
+                                }
+                            }),
+                        ),
                     )
                     .when_some(self.status_message.clone(), |row, (msg, is_err)| {
                         row.child(
                             div()
-                                .text_sm()
-                                .text_color(if is_err { theme.danger } else { theme.success })
+                                .text_size(px(13.0))
+                                .text_color(rgb(if is_err {
+                                    DANGER_HOVER
+                                } else {
+                                    SUCCESS_TEXT
+                                }))
                                 .child(SharedString::from(msg)),
                         )
                     }),
             )
             .child(
-                Button::new("minimize-tray-btn")
-                    .small()
-                    .ghost()
-                    .label("Свернуть в трей")
-                    .on_click(|_, _, _| {
+                btn("minimize-tray-btn", "Свернуть в трей", BtnStyle::Ghost, false).on_click(
+                    |_, _, _| {
                         hide_app_window();
-                    }),
+                    },
+                ),
             )
     }
 }
 
 impl Render for UrlRouterView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme();
-
-        v_flex()
+        div()
+            .flex()
+            .flex_col()
             .size_full()
-            .bg(theme.background)
-            .text_color(theme.foreground)
+            .bg(rgb(BG_MAIN))
+            .text_color(rgb(TEXT_PRIMARY))
             .child(self.render_header(cx))
             .child(match self.active_tab {
                 ActiveTab::Rules => self.render_rules_tab(cx).into_any_element(),
