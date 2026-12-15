@@ -7,8 +7,8 @@ use crate::registry;
 use crate::router::resolve_route;
 use gpui::{
     div, prelude::*, px, size, App, AppContext, Bounds, Context, Entity, InteractiveElement,
-    IntoElement, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled,
-    Subscription, Window, WindowBounds, WindowOptions,
+    IntoElement, ParentElement, PathPromptOptions, Render, SharedString,
+    StatefulInteractiveElement, Styled, Subscription, Window, WindowBounds, WindowOptions,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::input::{Input, InputEvent, InputState};
@@ -957,44 +957,53 @@ impl UrlRouterView {
                                                     .secondary()
                                                     .label("Путь")
                                                     .on_click(cx.listener(
-                                                        move |this, _, window, cx| {
-                                                            let current_path = path_entity
-                                                                .read(cx)
-                                                                .value()
-                                                                .to_string();
-                                                            let mut dialog = rfd::FileDialog::new()
-                                                                .set_title(
-                                                                    "Выберите исполняемый файл браузера",
-                                                                )
-                                                                .add_filter(
-                                                                    "Исполняемые файлы",
-                                                                    &["exe"],
-                                                                );
-                                                            if let Some(parent) =
-                                                                PathBuf::from(&current_path)
-                                                                    .parent()
-                                                            {
-                                                                if parent.exists() {
-                                                                    dialog =
-                                                                        dialog.set_directory(parent);
-                                                                }
-                                                            }
-                                                            if let Some(picked) = dialog.pick_file()
-                                                            {
-                                                                let picked_str = picked
-                                                                    .to_string_lossy()
-                                                                    .to_string();
-                                                                path_entity.update(
-                                                                    cx,
-                                                                    |state, cx| {
-                                                                        state.set_value(
-                                                                            picked_str, window, cx,
-                                                                        );
-                                                                    },
-                                                                );
-                                                                this.dirty = true;
-                                                                cx.notify();
-                                                            }
+                                                        move |_this, _, window, cx| {
+                                                            let rx = cx.prompt_for_paths(
+                                                                PathPromptOptions {
+                                                                    files: true,
+                                                                    directories: false,
+                                                                    multiple: false,
+                                                                    prompt: Some(
+                                                                        "Выберите исполняемый файл браузера"
+                                                                            .into(),
+                                                                    ),
+                                                                },
+                                                            );
+                                                            let path_entity = path_entity.clone();
+                                                            cx.spawn_in(
+                                                                window,
+                                                                async move |this, cx| {
+                                                                    if let Ok(Ok(Some(paths))) =
+                                                                        rx.await
+                                                                    {
+                                                                        if let Some(picked) =
+                                                                            paths.into_iter().next()
+                                                                        {
+                                                                            let picked_str = picked
+                                                                                .to_string_lossy()
+                                                                                .to_string();
+                                                                            let _ = this.update_in(
+                                                                                cx,
+                                                                                |view, window, cx| {
+                                                                                    path_entity.update(
+                                                                                        cx,
+                                                                                        |state, cx| {
+                                                                                            state.set_value(
+                                                                                                picked_str,
+                                                                                                window,
+                                                                                                cx,
+                                                                                            );
+                                                                                        },
+                                                                                    );
+                                                                                    view.dirty = true;
+                                                                                    cx.notify();
+                                                                                },
+                                                                            );
+                                                                        }
+                                                                    }
+                                                                },
+                                                            )
+                                                            .detach();
                                                         },
                                                     )),
                                             ),
